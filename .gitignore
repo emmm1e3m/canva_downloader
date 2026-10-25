@@ -1,0 +1,5 @@
+.cache/
+*.zip
+docs/ai_notes.md
+docs/user_notes.md
+docs/*.png

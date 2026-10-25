@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "可画素材助手",
+  "version": "1.1",
+  "description": "复制或下载可画图片、插画和可用的完整字体文件。",
+  "permissions": ["clipboardWrite", "downloads"],
+  "host_permissions": ["https://*.canva.cn/*", "https://*.canva.com/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [{
+    "matches": ["https://www.canva.cn/design/*", "https://www.canva.com/design/*", "https://canva.cn/design/*", "https://canva.com/design/*"],
+    "js": ["assets.js", "original.js", "fonts.js", "content.js"],
+    "css": ["content.css"],
+    "run_at": "document_idle"
+  }],
+  "icons": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" },
+  "action": {
+    "default_title": "打开 Canva 可画",
+    "default_icon": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" }
+  }
+}
