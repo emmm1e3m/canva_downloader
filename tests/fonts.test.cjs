@@ -10,13 +10,18 @@ const family = (overrides = {}) => ({ id: 'YAFmnEdlx1o', version: 33, name: asse
   fonts: [{ style: 'REGULAR', styleName: 'Regular', files: [file()] }], ...overrides });
 function harness(data, options = {}) {
   const requests = [];
+  let onResources;
   const context = { URL, AbortSignal, location: { origin: 'https://www.canva.cn' }, fetch: async (url, config) => {
     requests.push({ url, config });
     if (options.failFirst && requests.length === 1) throw new Error('network failure');
-    return { ok: true, text: async () => `)]}',\n${JSON.stringify(data)}` };
+    const payload = typeof data === 'function' ? data(new URL(url).searchParams) : data;
+    return { ok: true, text: async () => `)]}',\n${JSON.stringify(payload)}` };
+  }, PerformanceObserver: class {
+    constructor(callback) { onResources = entries => callback({ getEntries: () => entries }); }
+    observe() {}
   } };
   vm.runInNewContext(fs.readFileSync('extension/fonts.js', 'utf8'), context);
-  return { ...context.CanvaFonts, requests };
+  return { ...context.CanvaFonts, requests, onResources };
 }
 
 test('同名字体通过预览 UUID 匹配，不能匹配时拒绝猜测', () => {
@@ -48,6 +53,7 @@ test('仅返回完整字体文件，排除子集、拒绝地址与非字体资�
   assert.equal(result.styles[0].files[0].name, '思源黑体-Regular.otf');
   const url = new URL(h.requests[0].url);
   assert.equal(url.searchParams.get('query'), asset.name);
+  assert.equal(url.searchParams.get('includeHanyiFonts'), '');
   assert.equal(url.searchParams.getAll('projection').length, 4);
   assert.equal(h.requests[0].config.credentials, 'same-origin');
 });
@@ -85,6 +91,42 @@ test('接口格式异常不作为明确空结果缓存', async () => {
   await assert.rejects(h.resolve(asset), /字体加载失败/);
   await assert.rejects(h.resolve(asset), /字体加载失败/);
   assert.equal(h.requests.length, 2);
+});
+
+test('自动纳入可画原生搜索新启用的目录，忽略站外、插件自身和关闭的选项', async () => {
+  const h = harness(params => ({ fontFamilies: params.has('includeNewCatalogFonts') ? [family()] : [] }));
+  assert.equal(await h.resolve(asset), null);
+  const resource = (origin, params) => ({ initiatorType: 'xmlhttprequest', name: `${origin}/_ajax/search/fontFamily?projection=FAMILY_METADATA&${params}` });
+  h.onResources([
+    resource('https://other.example', 'includeExternalFonts'),
+    resource('https://www.canva.cn', 'projection=FONT_FILES&includeOwnFonts'),
+    resource('https://www.canva.cn', 'query=原生搜索词&includeNewCatalogFonts&includeDisabledFonts=false')
+  ]);
+  assert.equal((await h.resolve(asset)).id, family().id);
+  const params = new URL(h.requests[1].url).searchParams;
+  assert.equal(params.get('query'), asset.name);
+  for (const flag of ['includeExternalFonts', 'includeOwnFonts', 'includeDisabledFonts']) assert.equal(params.has(flag), false);
+});
+
+test('沿后端游标翻页，通过预览 UUID 匹配并在找到后停止', async () => {
+  const other = family({ id: 'Yabcdefghij', images: [{ url: preview('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa') }] });
+  const h = harness(params => params.get('continuation') === 'page-2'
+    ? { fontFamilies: [family()], continuation: 'page-3' }
+    : { fontFamilies: [other], continuation: 'page-2' });
+  assert.equal((await h.resolve(asset)).id, family().id);
+  assert.deepEqual(h.requests.map(r => new URL(r.url).searchParams.get('continuation')), [null, 'page-2']);
+  assert.equal(h.requests[0].config.signal, h.requests[1].config.signal);
+  const byName = harness(params => params.has('continuation')
+    ? { fontFamilies: [family()] }
+    : { fontFamilies: [other], continuation: 'page-2' });
+  assert.equal(await byName.resolve({ ...asset, previewUrl: 'no-uuid' }), null);
+});
+
+test('重复游标时终止查询，打开菜单可重试', async () => {
+  const h = harness({ fontFamilies: [], continuation: 'repeated' });
+  await assert.rejects(h.resolve(asset), /字体加载失败/);
+  await assert.rejects(h.resolve(asset), /字体加载失败/);
+  assert.equal(h.requests.length, 4);
 });
 
 test('字体家族版本 0 可以匹配并保留到下载信息', async () => {

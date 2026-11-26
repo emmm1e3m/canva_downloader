@@ -9,7 +9,8 @@
 .cad-trigger svg { width: 16px; height: 16px; pointer-events: none; }
 .cad-card:hover > .cad-trigger, .cad-card:focus-within > .cad-trigger, .cad-trigger[aria-expanded="true"] { opacity: 1; }
 .cad-trigger:hover, .cad-trigger[aria-expanded="true"] { background: rgba(19,22,32,.78); }
-.cad-font-card > .cad-trigger { left: auto; right: 40px; top: 8px; }
+.cad-font-action[role="menuitem"] { display: flex; align-items: center; gap: 8px; width: 100%; }
+.cad-font-action > svg { width: 24px; height: 24px; flex: none; }
 .cad-trigger:focus-visible, .cad-menu button:focus-visible, .cad-menu select:focus-visible { outline: 2px solid #8b3dff; outline-offset: 2px; }
 .cad-menu {
   position: fixed; z-index: 2147483647; width: 232px; padding: 10px;

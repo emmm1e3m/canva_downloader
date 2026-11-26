@@ -3,8 +3,9 @@
   globalThis.__canvaAssetMenu = true;
   const { cardSelector, assetIn } = CanvaAssets;
   let active;
+  let closingFontMenu;
   let toastTimer;
-  const fontRows = new WeakMap();
+  const fontMenus = new WeakSet();
   const menu = document.createElement('div');
   menu.className = 'cad-menu';
   menu.setAttribute('role', 'dialog');
@@ -48,7 +49,7 @@
   }
   function close(restoreFocus = false) {
     const previous = active;
-    active?.button.setAttribute('aria-expanded', 'false');
+    if (active?.kind === 'image') active.button.setAttribute('aria-expanded', 'false');
     active = undefined;
     menu.hidden = true;
     if (restoreFocus && previous?.button.isConnected) previous.button.focus();
@@ -160,6 +161,7 @@
   async function loadMenu(selection) {
     menu.replaceChildren();
     menu.removeAttribute('aria-busy');
+    menu.setAttribute('aria-label', '素材操作');
     const status = document.createElement('div');
     status.className = 'cad-status';
     status.setAttribute('role', 'status');
@@ -167,11 +169,10 @@
     menu.append(status);
     position();
     try {
-      const result = selection.kind === 'font' ? selection.family : await CanvaOriginal.resolve(selection.asset);
+      const result = await CanvaOriginal.resolve(selection.asset);
       if (active !== selection) return;
       menu.replaceChildren();
-      if (selection.kind === 'font') fontControls(selection, result);
-      else imageControls(selection, result);
+      imageControls(selection, result);
       position();
       if (document.activeElement === selection.button) menu.querySelector('button, select')?.focus();
     } catch (error) {
@@ -191,36 +192,21 @@
     menu.style.left = `${left}px`;
     menu.style.top = `${Math.max(8, top)}px`;
   }
-  function positionFontButton(card, button) {
-    const more = card.querySelector('button[aria-haspopup="menu"]');
-    if (!more) return;
-    const bounds = card.getBoundingClientRect();
-    const target = more.getBoundingClientRect();
-    if (!target.width) return;
-    button.style.left = `${target.left - bounds.left - 30}px`;
-    button.style.top = `${target.top - bounds.top}px`;
-    button.style.right = 'auto';
-  }
-  function add(card, kind, family) {
-    const asset = kind === 'font' ? CanvaFonts.fontIn(card) : assetIn(card);
+  function addImage(card) {
     const existing = card.querySelector(':scope > .cad-trigger');
-    if (!asset) {
+    if (!assetIn(card)) {
       existing?.remove();
-      card.classList.remove('cad-card', 'cad-font-card');
+      card.classList.remove('cad-card');
       if (active?.card === card) close();
       return;
     }
-    if (existing) {
-      if (kind === 'font') positionFontButton(card, existing);
-      return;
-    }
+    if (existing) return;
     card.classList.add('cad-card');
-    if (kind === 'font') card.classList.add('cad-font-card');
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'cad-trigger';
     button.append(icon('download'));
-    button.title = kind === 'font' ? '下载字体' : '复制或下载';
+    button.title = '复制或下载';
     button.setAttribute('aria-label', button.title);
     button.setAttribute('aria-haspopup', 'dialog');
     button.setAttribute('aria-expanded', 'false');
@@ -229,67 +215,108 @@
       event.preventDefault(); event.stopPropagation();
       if (active?.button === button) { close(true); return; }
       close();
-      active = { card, button, kind, family, asset: kind === 'font' ? CanvaFonts.fontIn(card) : assetIn(card) };
-      if (!active.asset) { close(); return; }
+      const asset = assetIn(card);
+      if (!asset) return;
+      active = { card, button, kind: 'image', asset };
       button.setAttribute('aria-expanded', 'true');
       menu.hidden = false;
       void loadMenu(active);
     });
     card.append(button);
-    if (kind === 'font') positionFontButton(card, button);
   }
-  async function prepareFont(row) {
-    const asset = CanvaFonts.fontIn(row);
-    const state = fontRows.get(row);
-    if (!asset || !state) return;
-    const key = assetKey(asset);
-    if (state.key === key && (state.loading || state.family !== undefined)) return;
-    state.key = key;
-    state.loading = true;
-    try {
-      const family = await CanvaFonts.resolve(asset);
-      if (state.key !== key || !row.isConnected || assetKey(CanvaFonts.fontIn(row)) !== key) return;
-      state.family = family;
-      if (family) add(row, 'font', family);
-    } catch {
-      // 网络失败不记为空字体；下次悬停时仍可重试。
-    } finally { if (state.key === key) state.loading = false; }
+
+  function openFontDialog(selection) {
+    close();
+    active = selection;
+    menu.replaceChildren();
+    menu.removeAttribute('aria-busy');
+    menu.setAttribute('aria-label', '下载字体');
+    fontControls(selection, selection.family);
+    menu.hidden = false;
+    position();
+    if (active === selection) menu.querySelector('select').focus();
   }
-  function scanFont(row) {
-    const asset = CanvaFonts.fontIn(row);
-    let state = fontRows.get(row);
-    if (!state) {
-      if (!asset) return;
-      state = {};
-      fontRows.set(row, state);
-      row.addEventListener('pointerenter', () => { void prepareFont(row); });
-      row.addEventListener('focusin', () => { void prepareFont(row); });
+
+  function addFontMenuItem(popup, template, selection) {
+    const entry = document.createElement('li');
+    entry.setAttribute('role', 'none');
+    const action = document.createElement('button');
+    action.type = 'button';
+    action.tabIndex = -1;
+    action.setAttribute('role', 'menuitem');
+    action.setAttribute('aria-haspopup', 'dialog');
+    action.className = template.className;
+    action.classList.add('cad-font-action');
+    action.append(icon('download'), document.createTextNode('下载字体'));
+    entry.append(action);
+    popup.append(entry);
+
+    // 原生菜单的键盘列表不包含扩展追加的项目，接上首尾导航。
+    popup.addEventListener('keydown', event => {
+      const items = [...popup.querySelectorAll('[role="menuitem"]:not([disabled]):not([aria-disabled="true"])')];
+      const first = items[0];
+      const last = items.at(-2);
+      const target = event.target;
+      const next = event.key === 'End' ? action
+        : event.key === 'Home' && target === action ? first
+        : event.key === 'ArrowDown' && target === last ? action
+        : event.key === 'ArrowDown' && target === action ? first
+        : event.key === 'ArrowUp' && target === first ? action
+        : event.key === 'ArrowUp' && target === action ? last : null;
+      if (!next) return;
+      event.preventDefault();
+      event.stopPropagation();
+      next.focus();
+    }, true);
+    action.addEventListener('click', event => {
+      event.stopPropagation();
+      if (assetKey(currentAsset(selection)) !== selection.asset.key) return;
+      // 交还原生菜单的焦点，再打开款式和格式选择框。
+      closingFontMenu = { popup, selection };
+      selection.button.click();
+    });
+  }
+
+  function scanFontMenus() {
+    const expanded = 'button[aria-haspopup="menu"][aria-expanded="true"][aria-controls]';
+    for (const button of document.querySelectorAll(expanded)) {
+      const card = button.closest('li');
+      const asset = card && CanvaFonts.fontIn(card);
+      if (!asset) continue;
+      const container = document.getElementById(button.getAttribute('aria-controls'));
+      const popup = container?.matches('[role="menu"]') ? container : container?.querySelector('[role="menu"]');
+      const template = popup?.querySelector('button[role="menuitem"]');
+      if (!template || fontMenus.has(popup)) continue;
+      fontMenus.add(popup);
+      const selection = { card, button, kind: 'font', asset };
+      void CanvaFonts.resolve(asset).then(family => {
+        if (family && popup.isConnected && button.matches(expanded) &&
+            container.id === button.getAttribute('aria-controls') && assetKey(currentAsset(selection)) === asset.key) {
+          addFontMenuItem(popup, template, { ...selection, family });
+        }
+      }).catch(() => {
+        // 下次打开菜单时可重试。
+      });
     }
-    const key = assetKey(asset);
-    if (state.key !== key) {
-      state.key = key;
-      state.family = undefined;
-      state.loading = false;
-      row.querySelector(':scope > .cad-trigger')?.remove();
-      row.classList.remove('cad-card', 'cad-font-card');
-      if (active?.card === row) close();
-    }
-    if (state.family) add(row, 'font', state.family);
-    else if (asset && (row.matches(':hover') || row.contains(document.activeElement))) void prepareFont(row);
   }
   let pending = false;
   function scan() {
     pending = false;
-    document.querySelectorAll(cardSelector).forEach(card => add(card, 'image'));
-    document.querySelectorAll('li').forEach(scanFont);
+    document.querySelectorAll(cardSelector).forEach(addImage);
+    scanFontMenus();
+    if (closingFontMenu && !closingFontMenu.popup.isConnected) {
+      const { selection } = closingFontMenu;
+      closingFontMenu = undefined;
+      if (selection.button.isConnected && assetKey(currentAsset(selection)) === selection.asset.key) openFontDialog(selection);
+    }
     if (active && (!active.card.isConnected || assetKey(currentAsset(active)) !== assetKey(active.asset))) close();
   }
   new MutationObserver(records => {
-    if (pending || !records.some(record => !record.target.closest?.('.cad-menu, .cad-toast, .cad-trigger') &&
+    if (pending || !records.some(record => !record.target.closest?.('.cad-menu, .cad-toast, .cad-trigger, .cad-font-action') &&
       (record.type === 'attributes' || [...record.addedNodes, ...record.removedNodes].some(node => node.nodeType === 1 && !node.classList?.contains('cad-trigger'))))) return;
     pending = true;
     requestAnimationFrame(scan);
-  }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'srcset', 'aria-label'] });
+  }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'srcset', 'aria-label', 'aria-expanded', 'aria-controls'] });
   document.addEventListener('pointerdown', event => { if (!menu.contains(event.target) && !active?.button.contains(event.target)) close(); }, true);
   document.addEventListener('keydown', event => {
     if (!active) return;

@@ -1,6 +1,29 @@
 (() => {
   const formats = { OTF: 'otf', OTF_CFF: 'otf', TTF: 'ttf', WOFF: 'woff', WOFF2: 'woff2' };
+  const searchPath = '/_ajax/search/fontFamily';
   const cache = new Map();
+  // 可画面板在首次搜索前可能还没有发请求，先用已验证的面板范围。
+  const catalogFlags = new Set(['includeHanyiFonts', 'includeHiddenFonts', 'includeNonLegacyFonts',
+    'includeFreeFonts', 'includePaidFonts', 'includePremiumFonts']);
+  let locale = globalThis.document?.documentElement.lang || 'zh-CN';
+
+  if (typeof PerformanceObserver !== 'undefined') {
+    // 只读取本站原生字体搜索启用的目录，不读取请求内容或重放原有搜索词。
+    const observer = new PerformanceObserver(list => {
+      for (const entry of list.getEntries()) {
+        if (entry.initiatorType !== 'xmlhttprequest' && entry.initiatorType !== 'fetch') continue;
+        const url = new URL(entry.name);
+        if (url.origin !== location.origin || url.pathname !== searchPath) continue;
+        const projections = url.searchParams.getAll('projection');
+        if (!projections.includes('FAMILY_METADATA') || projections.includes('FONT_FILES')) continue;
+        locale = url.searchParams.get('locale') || locale;
+        for (const [key, value] of url.searchParams) {
+          if (/^include[A-Z][A-Za-z]*Fonts$/.test(key) && (value === '' || value === 'true')) catalogFlags.add(key);
+        }
+      }
+    });
+    observer.observe({ type: 'resource', buffered: true });
+  }
   function fontIn(row) {
     const image = row.querySelector('img[src*="/font-render/"]');
     if (!image || !row.querySelector('button[aria-pressed]')) return null;
@@ -43,18 +66,38 @@
     return { format: file.format, label: suffix.toUpperCase(), url: url.href, suffix };
   }
 
-  async function query(asset) {
-    const endpoint = new URL('/_ajax/search/fontFamily', location.origin);
-    for (const [key, value] of Object.entries({ query: asset.name, locale: 'zh-CN', limit: '20',
-      includeNonLegacyFonts: 'true', includeFreeFonts: 'true', includePaidFonts: 'true', includePremiumFonts: 'true' })) endpoint.searchParams.set(key, value);
-    for (const projection of ['FAMILY_METADATA', 'FONTS', 'FONT_FILES', 'IMAGES']) endpoint.searchParams.append('projection', projection);
-    const response = await fetch(endpoint.href, { credentials: 'same-origin', signal: AbortSignal.timeout(20000) });
-    if (!response.ok) throw new Error('字体加载失败，请重试');
-    const text = await response.text();
-    let data;
-    try { data = JSON.parse(text.slice(text.indexOf('{'))); } catch { throw new Error('字体加载失败，请重试'); }
-    if (!Array.isArray(data.fontFamilies)) throw new Error('字体加载失败，请重试');
-    const family = selectFamily(data, asset);
+  async function findFamily(endpoint, asset) {
+    const signal = AbortSignal.timeout(20000);
+    const seen = new Set();
+    const names = new Map();
+    const hasPreview = Boolean(previewId(asset.previewUrl));
+    do {
+      const response = await fetch(endpoint.href, { credentials: 'same-origin', signal });
+      if (!response.ok) throw new Error('字体加载失败，请重试');
+      const text = await response.text();
+      let data;
+      try { data = JSON.parse(text.slice(text.indexOf('{'))); } catch { throw new Error('字体加载失败，请重试'); }
+      if (!Array.isArray(data.fontFamilies)) throw new Error('字体加载失败，请重试');
+      if (hasPreview) {
+        const match = selectFamily(data, asset);
+        if (match) return match;
+      } else {
+        // 缺少 UUID 时需确认整次搜索只有一个同名字体家族。
+        for (const family of data.fontFamilies) {
+          if (family.name === asset.name) names.set(`${family.id}:${family.version}`, family);
+        }
+      }
+      const next = data.continuation;
+      if (!next) break;
+      if (typeof next !== 'string' || seen.has(next)) throw new Error('字体加载失败，请重试');
+      seen.add(next);
+      endpoint.searchParams.set('continuation', next);
+    } while (true);
+    return selectFamily({ fontFamilies: [...names.values()] }, asset);
+  }
+
+  async function query(endpoint, asset) {
+    const family = await findFamily(endpoint, asset);
     if (!family) return null;
     const styles = (family.fonts || []).map(font => {
       let label = font.styleName || font.style;
@@ -75,9 +118,15 @@
     return JSON.stringify([asset.name, previewId(asset.previewUrl) || asset.previewUrl]);
   }
   function resolve(asset) {
-    const key = fontKey(asset);
-    // 同一字体复用查询及明确的空结果；临时失败移出缓存，允许再次悬停重试。
-    if (!cache.has(key)) cache.set(key, query(asset).catch(error => {
+    const endpoint = new URL(searchPath, location.origin);
+    endpoint.searchParams.set('query', asset.name);
+    endpoint.searchParams.set('locale', locale);
+    endpoint.searchParams.set('limit', '70');
+    for (const flag of [...catalogFlags].sort()) endpoint.searchParams.set(flag, '');
+    for (const projection of ['FAMILY_METADATA', 'FONTS', 'FONT_FILES', 'IMAGES']) endpoint.searchParams.append('projection', projection);
+    const key = JSON.stringify([fontKey(asset), endpoint.search]);
+    // 同一字体复用查询及明确的空结果；临时失败允许下次打开菜单时重试。
+    if (!cache.has(key)) cache.set(key, query(endpoint, asset).catch(error => {
       cache.delete(key);
       throw error;
     }));
